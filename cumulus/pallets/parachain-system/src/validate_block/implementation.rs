@@ -28,8 +28,9 @@ use frame_support::{
 	traits::{ExecuteBlock, Get, IsSubType},
 	BoundedVec,
 };
-use nomt_core::proof::{
-	MultiProof as NomtMultiProof, VerifiedMultiProof as NomtVerifiedMultiProof,
+use nomt_core::{
+	hasher::ValueHasher,
+	proof::{MultiProof as NomtMultiProof, VerifiedMultiProof as NomtVerifiedMultiProof},
 };
 use polkadot_parachain_primitives::primitives::{
 	HeadData, HorizontalMessages, UpwardMessages, ValidationCode, ValidationResult,
@@ -413,7 +414,7 @@ fn trie_backend_validate_block<B: BlockT, E: ExecuteBlock<B>, PSC: crate::Config
 
 #[derive(Debug)]
 struct NomtValidationBackend {
-	reads: BTreeMap<Vec<u8>, Vec<u8>>,
+	reads: BTreeMap<Vec<u8>, ([u8; 32], Vec<u8>)>,
 	proof: NomtVerifiedMultiProof,
 }
 
@@ -426,17 +427,18 @@ impl NomtValidationBackend {
 			nomt_core::proof::verify_multi_proof::<nomt_core::hasher::Blake3Hasher>(&proof, root)
 				.unwrap();
 
-		let mut reads = BTreeMap::<Vec<u8>, Vec<u8>>::new();
+		let mut reads = BTreeMap::<Vec<u8>, ([u8; 32], Vec<u8>)>::new();
 
 		for path_proof_terminal in verified_multi_proof.iter_terminals() {
 			match path_proof_terminal {
 				nomt_core::proof::PathProofTerminal::Leaf(nomt_core::trie::LeafData {
 					key_path,
+					value_hash,
 					..
 				}) => {
 					// UNWRAP: Exactly one value for each LeafData is expected.
 					// NOTE: this will need to become something like an error, malformed PoV.
-					reads.insert(key_path.clone(), values.pop().unwrap());
+					reads.insert(key_path.clone(), (*value_hash, values.pop().unwrap()));
 				},
 				nomt_core::proof::PathProofTerminal::CollisionLeaf(_, _) => todo!(),
 				nomt_core::proof::PathProofTerminal::Terminator(TriePosition) => (),
@@ -492,11 +494,17 @@ where
 	type RawIter = NomtRawIter;
 
 	fn storage(&self, key: &[u8]) -> Result<Option<sp_state_machine::StorageValue>, Self::Error> {
-		todo!()
+		// TODO: verify read correctness
+		Ok(self.reads.get(key).map(|(_value_hash, value)| value.clone()))
 	}
 
 	fn storage_hash(&self, key: &[u8]) -> Result<Option<H::Out>, Self::Error> {
-		todo!()
+		// TODO: verify read correctness
+		Ok(self
+			.reads
+			.get(key)
+			.map(|(value_hash, _value)| *value_hash)
+			.map(|hash: [u8; 32]| sp_core::hash::convert_hash(&hash)))
 	}
 
 	fn child_storage(
@@ -531,7 +539,7 @@ where
 	}
 
 	fn exists_storage(&self, key: &[u8]) -> Result<bool, Self::Error> {
-		todo!()
+		Ok(self.reads.get(key).is_some())
 	}
 
 	fn exists_child_storage(
@@ -559,7 +567,19 @@ where
 		delta: impl Iterator<Item = (&'a [u8], Option<&'a [u8]>)>,
 		state_version: StateVersion,
 	) -> (H::Out, sp_state_machine::BackendTransaction<H>) {
-		todo!()
+		let root = nomt_core::proof::verify_multi_proof_update::<nomt_core::hasher::Blake3Hasher>(
+			&self.proof,
+			delta
+				.map(|(key, maybe_val)| {
+					(
+						key.to_vec(),
+						maybe_val.map(|val| nomt_core::hasher::Blake3Hasher::hash_value(val)),
+					)
+				})
+				.collect(),
+		)
+		.unwrap();
+		(sp_core::hash::convert_hash(&root), sp_state_machine::BackendTransaction::dummy())
 	}
 
 	fn child_storage_root<'a>(

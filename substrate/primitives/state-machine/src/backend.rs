@@ -220,6 +220,11 @@ impl<H: Hasher> core::clone::Clone for InnerBackendTransaction<H> {
 }
 
 impl<H: Hasher> BackendTransaction<H> {
+	/// TODO
+	pub fn dummy() -> Self {
+		Self { inner: None }
+	}
+
 	/// Creates a BackendTransaction from a TrieBackendTransaction.
 	pub fn new_trie_transaction(trie_transaction: TrieBackendTransaction<H>) -> Self {
 		Self { inner: Some(InnerBackendTransaction::Trie(trie_transaction)) }
